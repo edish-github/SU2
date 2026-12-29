@@ -32,6 +32,49 @@
 #include "../../../SU2_CFD/include/fluid/CDataDrivenFluid.hpp"
 #include "../../../SU2_CFD/include/fluid/CPengRobinson.hpp"
 
+/*!
+ * \brief Compare the AD gradient of a fluid property with central finite differences.
+ * \param[in] x, y - Inputs of the state function.
+ * \param[in] set_start - Sets the state from which iterative solvers start.
+ * \param[in] set_state - Calls the state function for the inputs.
+ * \param[in] get_property - Returns the fluid property.
+ */
+template <class SetStart, class SetState, class GetProperty>
+void CheckGradient(su2double x, su2double y, const SetStart& set_start, const SetState& set_state,
+                   const GetProperty& get_property) {
+  const auto evaluate = [&](su2double val_x, su2double val_y) {
+    set_start();
+    set_state(val_x, val_y);
+    return SU2_TYPE::GetValue(get_property());
+  };
+  const passivedouble step = 1e-5;
+  const passivedouble gradient_x = (evaluate(x * (1 + step), y) - evaluate(x * (1 - step), y)) / (2 * step);
+  const passivedouble gradient_y = (evaluate(x, y * (1 + step)) - evaluate(x, y * (1 - step))) / (2 * step);
+
+  AD::Reset();
+  set_start();
+  AD::StartRecording();
+  AD::RegisterInput(x);
+  AD::RegisterInput(y);
+
+  set_state(x, y);
+  su2double property = get_property();
+
+  AD::RegisterOutput(property);
+  AD::StopRecording();
+
+  SU2_TYPE::SetDerivative(property, 1.0);
+  AD::ComputeAdjoint();
+
+  /*--- Compare relative changes, some of the gradients are 0. ---*/
+  const passivedouble scale = SU2_TYPE::GetValue(property);
+  CHECK(SU2_TYPE::GetDerivative(x) * SU2_TYPE::GetValue(x) / scale == Approx(gradient_x / scale).margin(1e-5));
+  CHECK(SU2_TYPE::GetDerivative(y) * SU2_TYPE::GetValue(y) / scale == Approx(gradient_y / scale).margin(1e-5));
+
+  AD::ClearAdjoints();
+  AD::Reset();
+}
+
 void FluidModelADChecks(CFluidModel* fluid_model, su2double val_p, su2double val_T) {
   /*--- Consistency tests for the fluid model secondary variables and AD integration. ---*/
 
@@ -119,6 +162,24 @@ void FluidModelADChecks(CFluidModel* fluid_model, su2double val_p, su2double val
 
   CHECK(SU2_TYPE::GetValue(dsdp_rho_pred) == Approx(SU2_TYPE::GetValue(dsdp_rho_AD)));
   CHECK(SU2_TYPE::GetValue(dsdrho_p_pred) == Approx(SU2_TYPE::GetValue(dsdrho_p_AD)));
+
+  /*--- Test 5: check the gradients of the state computed from enthalpy and entropy. ---*/
+  AD::Reset();
+  fluid_model->SetTDState_PT(val_p, val_T);
+  const su2double val_h = fluid_model->GetStaticEnergy() + fluid_model->GetPressure() / fluid_model->GetDensity();
+  const su2double val_s = fluid_model->GetEntropy();
+
+  const auto set_start = [&]() { fluid_model->SetTDState_PT(0.98 * val_p, 0.99 * val_T); };
+  const auto set_hs = [&](su2double h, su2double s) { fluid_model->SetTDState_hs(h, s); };
+  CheckGradient(val_h, val_s, set_start, set_hs, [&]() { return fluid_model->GetTemperature(); });
+  CheckGradient(val_h, val_s, set_start, set_hs, [&]() { return fluid_model->GetPressure(); });
+
+  /*--- Test 6: check the gradients of the secondary variables for non-reflecting boundary conditions. ---*/
+  const auto set_prho = [&](su2double p, su2double rho) { fluid_model->ComputeDerivativeNRBC_Prho(p, rho); };
+  CheckGradient(val_p, val_rho, set_start, set_prho, [&]() { return fluid_model->Getdhdrho_P(); });
+  CheckGradient(val_p, val_rho, set_start, set_prho, [&]() { return fluid_model->GetdhdP_rho(); });
+  CheckGradient(val_p, val_rho, set_start, set_prho, [&]() { return fluid_model->Getdsdrho_P(); });
+  CheckGradient(val_p, val_rho, set_start, set_prho, [&]() { return fluid_model->GetdsdP_rho(); });
 }
 
 TEST_CASE("AD test case for ideal gas fluid model", "[AD tests]") {

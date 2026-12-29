@@ -191,6 +191,10 @@ void CDataDrivenFluid::SetTDState_rhoe(su2double rho, su2double e) {
   const su2double dhde_p = dhde_rho + drhode_p*dhdrho_e;
   Cp = dhde_p / dTde_p;
 
+  /*--- The enthalpy and these derivatives are used by the Newton solver for enthalpy and entropy and by
+   * ComputeDerivativeNRBC_Prho. If they are not registered, their dependence on density and energy is lost. ---*/
+  AD::SetPreaccOut(Enthalpy);
+  AD::SetPreaccOut(dhdrho_e, dhde_rho, dsdrho_e, dsde_rho);
   AD::SetPreaccOut(Temperature);
   AD::SetPreaccOut(SoundSpeed2);
   AD::SetPreaccOut(dPde_rho);
